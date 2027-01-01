@@ -94,3 +94,63 @@ jobs:
             coverage/
           if-no-files-found: error
           retention-days: 30
+
+      # ---------- Notifikasi Discord (sukses maupun gagal) ----------
+      - name: Notifikasi Discord
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          TITLE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S_CHECKOUT: ${{ steps.checkout.outcome }}
+          S_BUILD: ${{ steps.build.outcome }}
+          S_TEST: ${{ steps.test.outcome }}
+          S_SONAR: ${{ steps.sonar.outcome }}
+          S_GATE: ${{ steps.quality-gate.outcome }}
+          S_ARCHIVE: ${{ steps.archive.outcome }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::warning title=Notifikasi dilewati::Secret DISCORD_WEBHOOK_URL belum diisi."
+            exit 0
+          fi
+
+          case "$JOB_STATUS" in
+            success) LABEL="✅ BUILD BERHASIL"; COLOR=3066993 ;;
+            failure) LABEL="❌ BUILD GAGAL"; COLOR=15158332 ;;
+            *)       LABEL="⚠️ BUILD DIBATALKAN"; COLOR=9807270 ;;
+          esac
+
+          # jq yang menyusun JSON, jadi tanda kutip di pesan commit tetap aman
+          jq -n \
+            --arg label "$LABEL" --argjson color "$COLOR" --arg url "$RUN_URL" \
+            --arg title "${TITLE%%$'\n'*}" --arg branch "$BRANCH" \
+            --arg actor "$GITHUB_ACTOR" --arg run "#$GITHUB_RUN_NUMBER" \
+            --arg stages "Checkout: $S_CHECKOUT
+          Build: $S_BUILD
+          Unit Test: $S_TEST
+          SonarQube Scan: $S_SONAR
+          Quality Gate: $S_GATE
+          Archive Artifact: $S_ARCHIVE" \
+            '{
+              username: "NuTech CI",
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: ($label + " " + $run),
+                url: $url,
+                color: $color,
+                description: $title[0:300],
+                fields: [
+                  {name: "Branch", value: $branch, inline: true},
+                  {name: "Oleh", value: $actor, inline: true},
+                  {name: "Tahapan", value: $stages}
+                ]
+              }]
+            }' > "$RUNNER_TEMP/discord.json"
+
+          curl --silent --show-error --fail --retry 3 \
+            -H "Content-Type: application/json" \
+            -d @"$RUNNER_TEMP/discord.json" \
+            "$DISCORD_WEBHOOK_URL" \
+            || echo "::warning title=Notifikasi gagal::Discord tidak menerima pesan. Cek DISCORD_WEBHOOK_URL."
