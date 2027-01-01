@@ -33,7 +33,6 @@ jobs:
         id: build
         run: npm ci
 
-
       - name: Penanganan error Build
         if: failure() && steps.build.outcome == 'failure'
         run: |
@@ -51,3 +50,33 @@ jobs:
         run: |
           echo "::error title=Unit Test gagal::Ada test yang gagal atau coverage baris di bawah 70%."
           echo "### Unit Test gagal: ada test gagal atau coverage di bawah 70%" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------- Tahap 4: SAST SonarQube ----------
+      # Scan dilewati (dengan peringatan) selama secret SONAR_TOKEN belum diisi.
+      - name: Cek konfigurasi SonarQube
+        id: sonar-config
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -n "$SONAR_TOKEN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=SAST dilewati::Secret SONAR_TOKEN belum diisi, kode BELUM dipindai SonarQube."
+          fi
+
+      - name: 4a. SAST SonarQube Scan
+        id: sonar
+        if: steps.sonar-config.outputs.ready == 'true'
+        uses: SonarSource/sonarqube-scan-action@v9
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      - name: 4b. SonarQube Quality Gate
+        id: quality-gate
+        if: steps.sonar-config.outputs.ready == 'true'
+        uses: SonarSource/sonarqube-quality-gate-action@v1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
