@@ -1,0 +1,156 @@
+name: CI/CD Pipeline NuTech Digital
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci-pipeline:
+    name: CI Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # ---------- Tahap 1: Checkout ----------
+      - name: 1. Checkout repositori
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # riwayat git lengkap, dibutuhkan analisis SonarQube
+
+      # ---------- Tahap 2: Build ----------
+      - name: Siapkan Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20 # sama dengan versi di Dockerfile
+          cache: npm
+
+      - name: 2. Build (npm ci)
+        id: build
+        run: npm ci
+
+      - name: Penanganan error Build
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          echo "::error title=Build gagal::npm ci gagal. Cek apakah package.json dan package-lock.json sinkron."
+          echo "### Build gagal: pipeline dihentikan di tahap npm ci" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------- Tahap 3: Unit Test & Coverage ----------
+      # Batas coverage baris 70% diatur di package.json (jest.coverageThreshold)
+      - name: 3. Unit Test dan Coverage (min. 70%)
+        id: test
+        run: npm test
+
+      - name: Penanganan error Unit Test
+        if: failure() && steps.test.outcome == 'failure'
+        run: |
+          echo "::error title=Unit Test gagal::Ada test yang gagal atau coverage baris di bawah 70%."
+          echo "### Unit Test gagal: ada test gagal atau coverage di bawah 70%" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------- Tahap 4: SAST SonarQube ----------
+      # Scan dilewati (dengan peringatan) selama secret SONAR_TOKEN belum diisi.
+      - name: Cek konfigurasi SonarQube
+        id: sonar-config
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -n "$SONAR_TOKEN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=SAST dilewati::Secret SONAR_TOKEN belum diisi, kode BELUM dipindai SonarQube."
+          fi
+
+      - name: 4a. SAST SonarQube Scan
+        id: sonar
+        if: steps.sonar-config.outputs.ready == 'true'
+        uses: SonarSource/sonarqube-scan-action@v9
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      - name: 4b. SonarQube Quality Gate
+        id: quality-gate
+        if: steps.sonar-config.outputs.ready == 'true'
+        uses: SonarSource/sonarqube-quality-gate-action@v1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      # ---------- Tahap 5: Archive Artifact ----------
+      - name: 5. Archive Artifact (build dan coverage)
+        id: archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: nutech-ci-${{ github.run_number }}
+          path: |
+            src/
+            package.json
+            package-lock.json
+            coverage/
+          if-no-files-found: error
+          retention-days: 30
+
+      # ---------- Notifikasi Discord (sukses maupun gagal) ----------
+      - name: Notifikasi Discord
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          TITLE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S_CHECKOUT: ${{ steps.checkout.outcome }}
+          S_BUILD: ${{ steps.build.outcome }}
+          S_TEST: ${{ steps.test.outcome }}
+          S_SONAR: ${{ steps.sonar.outcome }}
+          S_GATE: ${{ steps.quality-gate.outcome }}
+          S_ARCHIVE: ${{ steps.archive.outcome }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::warning title=Notifikasi dilewati::Secret DISCORD_WEBHOOK_URL belum diisi."
+            exit 0
+          fi
+
+          case "$JOB_STATUS" in
+            success) LABEL="✅ BUILD BERHASIL"; COLOR=3066993 ;;
+            failure) LABEL="❌ BUILD GAGAL"; COLOR=15158332 ;;
+            *)       LABEL="⚠️ BUILD DIBATALKAN"; COLOR=9807270 ;;
+          esac
+
+          # jq yang menyusun JSON, jadi tanda kutip di pesan commit tetap aman
+          jq -n \
+            --arg label "$LABEL" --argjson color "$COLOR" --arg url "$RUN_URL" \
+            --arg title "${TITLE%%$'\n'*}" --arg branch "$BRANCH" \
+            --arg actor "$GITHUB_ACTOR" --arg run "#$GITHUB_RUN_NUMBER" \
+            --arg stages "Checkout: $S_CHECKOUT
+          Build: $S_BUILD
+          Unit Test: $S_TEST
+          SonarQube Scan: $S_SONAR
+          Quality Gate: $S_GATE
+          Archive Artifact: $S_ARCHIVE" \
+            '{
+              username: "NuTech CI",
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: ($label + " " + $run),
+                url: $url,
+                color: $color,
+                description: $title[0:300],
+                fields: [
+                  {name: "Branch", value: $branch, inline: true},
+                  {name: "Oleh", value: $actor, inline: true},
+                  {name: "Tahapan", value: $stages}
+                ]
+              }]
+            }' > "$RUNNER_TEMP/discord.json"
+
+          curl --silent --show-error --fail --retry 3 \
+            -H "Content-Type: application/json" \
+            -d @"$RUNNER_TEMP/discord.json" \
+            "$DISCORD_WEBHOOK_URL" \
+            || echo "::warning title=Notifikasi gagal::Discord tidak menerima pesan. Cek DISCORD_WEBHOOK_URL."
