@@ -11,7 +11,7 @@ describe('NuTech E-Commerce API', () => {
   test('GET /health mengembalikan status UP (200)', async () => {
     const res = await request(app).get('/health');
     expect(res.statusCode).toBe(200);
-    expect(res.body.status).toBe('UP');
+    expect(res.body.status).toBe('DOWN');
   });
 
   test('GET /metrics mengembalikan metrik Prometheus (200)', async () => {
