@@ -21,3 +21,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0 # riwayat git lengkap, dibutuhkan analisis SonarQube
+
+      # ---------- Tahap 2: Build ----------
+      - name: Siapkan Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20 # sama dengan versi di Dockerfile
+          cache: npm
+
+      - name: 2. Build (npm ci)
+        id: build
+        run: npm ci
