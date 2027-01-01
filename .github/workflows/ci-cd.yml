@@ -32,3 +32,9 @@ jobs:
       - name: 2. Build (npm ci)
         id: build
         run: npm ci
+
+      # ---------- Tahap 3: Unit Test & Coverage ----------
+      # Batas coverage baris 70% diatur di package.json (jest.coverageThreshold)
+      - name: 3. Unit Test dan Coverage (min. 70%)
+        id: test
+        run: npm test
