@@ -1,0 +1,23 @@
+name: CI/CD Pipeline NuTech Digital
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci-pipeline:
+    name: CI Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # ---------- Tahap 1: Checkout ----------
+      - name: 1. Checkout repositori
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # riwayat git lengkap, dibutuhkan analisis SonarQube
